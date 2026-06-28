@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# tmux-open-path — double-click a file path in a tmux pane to open it in your editor.
+# https://github.com/AppLoidx/tmux-open-path
+#
+# Invoked from ~/.tmux.conf, e.g.:
+#   bind -n DoubleClick1Pane   run-shell -b "tmux-open-path h #{mouse_x} #{mouse_y} '#{pane_current_path}' #{pane_id}"
+#   bind -n M-DoubleClick1Pane run-shell -b "tmux-open-path v #{mouse_x} #{mouse_y} '#{pane_current_path}' #{pane_id}"
+#
+# Args: <dir: v|h> <mouse_x 0-based> <mouse_y 0-based> <pane_current_path> <pane_id>
+#   v -> top/bottom split   (tmux -v)
+#   h -> side-by-side split (tmux -h)
+#
+# Config (environment):
+#   TMUX_OPEN_EDITOR   Editor command (default: nvim). Must accept "+LINE file"
+#                      to jump to a line — i.e. the vim family (vim/nvim/vi).
+#
+# Test hooks (no real click, nothing is opened):
+#   TMUX_OPEN_DRYRUN=1       Print the action instead of opening.
+#   TMUX_OPEN_TESTLINE=TEXT  Use TEXT as the clicked line instead of capturing the pane.
+set -u
+
+dir=${1:-v}; x=${2:-0}; y=${3:-0}; cwd=${4:-$PWD}; pane=${5:-}
+case $dir in h) sf=-h ;; *) sf=-v ;; esac
+ED=${TMUX_OPEN_EDITOR:-nvim}
+
+select_word() {
+  if [ -n "${TMUX_OPEN_DRYRUN:-}" ]; then echo "FALLBACK select-word"; return 0; fi
+  tmux copy-mode -t "$pane" 2>/dev/null
+  tmux send-keys -t "$pane" -X select-word 2>/dev/null
+}
+
+open_file() { # $1=abs path  $2=line number (may be empty)
+  if [ -n "${TMUX_OPEN_DRYRUN:-}" ]; then
+    printf 'OPEN split=%s editor=%s abs=%s line=%s cwd=%s\n' "$sf" "$ED" "$1" "${2:-}" "$cwd"
+    return 0
+  fi
+  if [ -n "$2" ]; then
+    tmux split-window "$sf" -c "$cwd" "$ED" "+$2" "$1"
+  else
+    tmux split-window "$sf" -c "$cwd" "$ED" "$1"
+  fi
+}
+
+# The text of the clicked row.
+if [ -n "${TMUX_OPEN_TESTLINE+x}" ]; then
+  line=$TMUX_OPEN_TESTLINE
+else
+  line=$(tmux capture-pane -p -t "$pane" 2>/dev/null | sed -n "$((y + 1))p")
+fi
+[ -n "$line" ] || { select_word; exit 0; }
+
+# Whitespace-delimited token covering column x (0-based). Splitting only on
+# whitespace keeps full paths intact regardless of tmux's word-separators.
+tok=$(printf '%s' "$line" | awk -v c="$x" '
+{
+  n = length($0); i = 1
+  while (i <= n) {
+    while (i <= n && substr($0, i, 1) ~ /[ \t]/) i++
+    if (i > n) break
+    s = i
+    while (i <= n && substr($0, i, 1) !~ /[ \t]/) i++
+    e = i - 1
+    if (c + 1 >= s && c + 1 <= e) { print substr($0, s, e - s + 1); exit }
+  }
+}')
+
+# Strip wrapping punctuation but keep a trailing :line suffix.
+# ANSI-C quoting embeds ' ` " safely; ']' is placed first in the trailing class.
+strip=$'s/^[`"\'([<{]+//; s/[]`"\')>}.,;]+$//'
+tok=$(printf '%s' "$tok" | sed -E "$strip")
+[ -n "$tok" ] || { select_word; exit 0; }
+
+file=${tok%%:*}
+suf=${tok#"$file"}
+lno=$(printf '%s' "$suf" | grep -oE '^:[0-9]+' | tr -dc '0-9')
+
+file=${file/#\~\//$HOME/}
+case $file in
+  /*) abs=$file ;;
+  *)  abs=$cwd/$file ;;
+esac
+
+if [ -f "$abs" ]; then
+  open_file "$abs" "$lno"
+else
+  select_word
+fi
