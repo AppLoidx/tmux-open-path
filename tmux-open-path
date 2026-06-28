@@ -41,6 +41,36 @@ open_file() { # $1=abs path  $2=line number (may be empty)
   fi
 }
 
+# Resolve a (possibly relative / sub-repo) path to an existing absolute file.
+# Prints the absolute path and returns 0 on success; returns 1 when nothing
+# matches or the match is ambiguous, so the caller falls back to select-word.
+resolve() { # $1 = file (tilde already expanded)
+  local f=$1 root m
+  case $f in
+    /*) [ -f "$f" ] && { printf '%s' "$f"; return 0; }; return 1 ;;
+  esac
+  # 1) relative to the pane's current directory
+  [ -f "$cwd/$f" ] && { printf '%s' "$cwd/$f"; return 0; }
+  # 2) relative to the enclosing git work tree, then a unique suffix match in it
+  root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -n "$root" ]; then
+    [ -f "$root/$f" ] && { printf '%s' "$root/$f"; return 0; }
+    m=$(git -C "$root" ls-files -co --exclude-standard --full-name 2>/dev/null \
+      | awk -v f="$f" 'BEGIN{n=length(f)}
+          { if ($0==f || substr($0, length($0)-n)=="/" f) print }')
+    if [ "$(printf '%s' "$m" | grep -c .)" = "1" ]; then
+      printf '%s/%s' "$root" "$(printf '%s' "$m" | head -1)"; return 0
+    fi
+    [ -n "$m" ] && return 1   # ambiguous: refuse to guess
+  fi
+  # 3) last resort: a depth-bounded suffix search under the pane cwd
+  m=$(find "$cwd" -maxdepth 8 -type f -path "*/$f" 2>/dev/null | head -2)
+  if [ "$(printf '%s' "$m" | grep -c .)" = "1" ]; then
+    printf '%s' "$(printf '%s' "$m" | head -1)"; return 0
+  fi
+  return 1
+}
+
 # The text of the clicked row.
 if [ -n "${TMUX_OPEN_TESTLINE+x}" ]; then
   line=$TMUX_OPEN_TESTLINE
@@ -75,12 +105,8 @@ suf=${tok#"$file"}
 lno=$(printf '%s' "$suf" | grep -oE '^:[0-9]+' | tr -dc '0-9')
 
 file=${file/#\~\//$HOME/}
-case $file in
-  /*) abs=$file ;;
-  *)  abs=$cwd/$file ;;
-esac
 
-if [ -f "$abs" ]; then
+if abs=$(resolve "$file") && [ -n "$abs" ]; then
   open_file "$abs" "$lno"
 else
   select_word

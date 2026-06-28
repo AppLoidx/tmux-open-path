@@ -100,9 +100,11 @@ bind -n DoubleClick3Pane run-shell -b "tmux-open-path v #{mouse_x} #{mouse_y} '#
 3. The script runs `tmux capture-pane -p`, takes the clicked row, and (in `awk`) extracts the
    whitespace-delimited token sitting under the click column. Splitting on whitespace — rather
    than tmux's `mouse_word` — keeps full paths intact regardless of `word-separators`.
-4. It strips wrapping punctuation, peels off a `:line` suffix, resolves the path against the
-   pane cwd, and if the file exists runs `tmux split-window` with your editor. Otherwise it
-   falls back to the normal select-word behavior.
+4. It strips wrapping punctuation, peels off a `:line` suffix, and resolves the path in order:
+   against the pane cwd → the enclosing git work tree → a **unique suffix match** among the
+   repo's tracked + untracked files (so a path printed relative to the project root still opens,
+   even from another sub-directory) → a depth-bounded `find`. On a unique hit it runs
+   `tmux split-window` with your editor; otherwise it falls back to normal select-word.
 
 ## Testing
 
@@ -124,13 +126,15 @@ TMUX_OPEN_DRYRUN=1 TMUX_OPEN_TESTLINE="open README.md:5 now" \
 
 - **Nothing happens** — confirm `set -g mouse on`, that `tmux-open-path` is on tmux's PATH (or
   use an absolute path in the bind), and `tmux -V` ≥ 3.0.
-- **It opened but at the wrong dir** — the path is resolved against the pane's current
-  directory. If the printing tool's cwd differs, `cd` there or click an absolute path.
+- **Nothing opened on a path you can see** — if the same filename exists in several places in
+  the repo the match is ambiguous and it deliberately won't guess. Click a more specific path
+  (with some leading directories) or an absolute one.
 - **Alt+double-click does nothing** — your terminal may not forward the Alt modifier with mouse
   events; switch that bind to `DoubleClick3Pane` (right-double-click).
 
 ## Limitations
 
+- A basename that exists in multiple places in the repo is ambiguous and won't open (by design).
 - A path that wraps across two terminal rows reads only the clicked row.
 - Line-number jumping assumes a vim-family `+LINE` flag.
 
